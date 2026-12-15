@@ -228,11 +228,16 @@ if (typeof window !== "undefined") {
 // an iframe) means this path is unusable here, so the caller falls back.
 type WebInstallResult = UserChoice | "unavailable";
 
-// Set once navigator.install() fails for any reason but a cancel. The
-// failure can arrive after the click's user activation has expired (seen
-// with DataError in Chrome 159), so the fallback prompt() in that same click
-// may be refused; the next click then goes straight to the event.
+// Set once navigator.install() fails in a way that will repeat on this page:
+// a manifest without `id` (DataError), a permissions policy or sandbox
+// (SecurityError), bad install data (TypeError). The failure can arrive after
+// the click's user activation has expired (seen with DataError in Chrome
+// 159), so the fallback prompt() in that same click may be refused; the next
+// click then goes straight to the event. A missing activation
+// (NotAllowedError) or a prerender (InvalidStateError) can pass, so those
+// fall back without turning the API off.
 let webInstallUnusable = false;
+const LASTING_ERRORS = new Set(["DataError", "SecurityError", "TypeError"]);
 
 async function installWithWebInstall(
   webInstall: WebInstall,
@@ -244,7 +249,13 @@ async function installWithWebInstall(
       return { outcome: "dismissed", platform: "" };
     }
 
-    webInstallUnusable = true;
+    // DOMException is not an Error subclass everywhere (jsdom), so read
+    // the name off any object.
+    const name = (error as { name?: unknown } | null)?.name;
+
+    if (typeof name === "string" && LASTING_ERRORS.has(name)) {
+      webInstallUnusable = true;
+    }
 
     return "unavailable";
   }
@@ -299,7 +310,21 @@ async function installWithEvent(): Promise<UserChoice | undefined> {
   return choice;
 }
 
-async function install(): Promise<UserChoice | undefined> {
+// A second click while a dialog is open would start a second attempt and,
+// through the fallback, a second dialog. Concurrent callers share the first.
+let pending: Promise<UserChoice | undefined> | null = null;
+
+function install(): Promise<UserChoice | undefined> {
+  if (!pending) {
+    pending = runInstall().finally(() => {
+      pending = null;
+    });
+  }
+
+  return pending;
+}
+
+async function runInstall(): Promise<UserChoice | undefined> {
   // Prefer the Web Install API where the browser has it, and fall back to
   // the captured beforeinstallprompt everywhere else.
   const webInstall = getWebInstall();

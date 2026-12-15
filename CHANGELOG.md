@@ -6,6 +6,7 @@
 - `isSupported` is also `true` when `navigator.install` exists.
 - `canInstall` keeps its meaning: it turns on only when `beforeinstallprompt` has been captured. Chrome 159 on macOS still fires that event alongside `navigator.install`, and the new API gives no way to ask in advance whether the page is installable.
 - Give your manifest an explicit `id`. Without one, `navigator.install()` rejects with `DataError` and `install()` falls back to the event. In Chrome 159 that rejection sometimes arrives after the click's user activation has expired, so the fallback `prompt()` is refused and the first click resolves `undefined`. `install()` then stops calling `navigator.install()` for the rest of the page, and keeps the event, so the next click prompts.
+- Calling `install()` again while an attempt is still open returns the same promise instead of starting a second one, so a double click cannot open two dialogs.
 - An event whose `prompt()` is refused with `NotAllowedError` (no user activation) is no longer dropped: it was never shown, so `canInstall` stays `true`.
 
 ## 4.0.0 - 2026-10-01

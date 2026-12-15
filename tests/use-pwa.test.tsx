@@ -558,6 +558,44 @@ describe("usePwa", () => {
       expect(choice).toEqual({ outcome: "accepted", platform: "web" });
     });
 
+    it("keeps using navigator.install() after a missing activation", async () => {
+      const webInstall = setWebInstall(() =>
+        Promise.reject(new DOMException("no activation", "NotAllowedError")),
+      );
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+
+      await act(() => result.current.install());
+      await act(() => result.current.install());
+
+      expect(webInstall).toHaveBeenCalledTimes(2);
+    });
+
+    it("shares one attempt between concurrent calls", async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      const webInstall = setWebInstall(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+
+      const [first, second] = await act(async () => {
+        const a = result.current.install();
+        const b = result.current.install();
+
+        finish({});
+
+        return Promise.all([a, b]);
+      });
+
+      expect(webInstall).toHaveBeenCalledTimes(1);
+      expect(first).toEqual({ outcome: "accepted", platform: "" });
+      expect(second).toBe(first);
+    });
+
     it("never rejects when both paths fail", async () => {
       setWebInstall(() => Promise.reject(new TypeError("bad")));
       const { default: usePwa } = await import("../src/hooks/use-pwa");
