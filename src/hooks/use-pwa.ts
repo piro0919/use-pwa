@@ -56,6 +56,24 @@ function detectIos(): boolean {
   return ua.includes("Macintosh") && navigator.maxTouchPoints > 1;
 }
 
+// Web Install API: Chrome and Edge 158+ on desktop. Resolves with an empty
+// object; rejects with AbortError when the user cancels. Typed locally, not
+// added to the global Navigator: that declaration would ship in our .d.ts
+// and clash once TypeScript's DOM lib declares the method itself.
+type WebInstall = () => Promise<unknown>;
+
+function getWebInstall(): WebInstall | undefined {
+  const candidate = (navigator as { install?: unknown }).install;
+
+  return typeof candidate === "function"
+    ? (candidate as WebInstall)
+    : undefined;
+}
+
+function hasWebInstall(): boolean {
+  return getWebInstall() !== undefined;
+}
+
 // Safari before 14 only has the deprecated addListener/removeListener.
 function subscribe(query: MediaQueryList, listener: () => void): void {
   if (typeof query.addEventListener === "function") {
@@ -112,7 +130,7 @@ function readSnapshot(): Snapshot {
       canInstall: capturedEvent !== null,
       isInstalled: detectInstalled(),
       isIos: detectIos(),
-      isSupported: "BeforeInstallPromptEvent" in window,
+      isSupported: "BeforeInstallPromptEvent" in window || hasWebInstall(),
     };
   }
 
@@ -204,7 +222,43 @@ if (typeof window !== "undefined") {
   });
 }
 
-async function install(): Promise<UserChoice | undefined> {
+// The Web Install API gives no outcome beyond success or AbortError, and
+// no platform string. A cancelled dialog is the only failure we can read as
+// the user's answer; anything else (no manifest `id`, no user activation,
+// an iframe) means this path is unusable here, so the caller falls back.
+type WebInstallResult = UserChoice | "unavailable";
+
+// Set once navigator.install() fails for any reason but a cancel. The
+// failure can arrive after the click's user activation has expired (seen
+// with DataError in Chrome 159), so the fallback prompt() in that same click
+// may be refused; the next click then goes straight to the event.
+let webInstallUnusable = false;
+
+async function installWithWebInstall(
+  webInstall: WebInstall,
+): Promise<WebInstallResult> {
+  try {
+    await webInstall.call(navigator);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return { outcome: "dismissed", platform: "" };
+    }
+
+    webInstallUnusable = true;
+
+    return "unavailable";
+  }
+
+  // The dialog has been shown, so a captured beforeinstallprompt is spent
+  // as far as the caller is concerned.
+  if (capturedEvent) {
+    discardEvent();
+  }
+
+  return { outcome: "accepted", platform: "" };
+}
+
+async function installWithEvent(): Promise<UserChoice | undefined> {
   const event = capturedEvent;
 
   if (!event) {
@@ -216,7 +270,13 @@ async function install(): Promise<UserChoice | undefined> {
   try {
     await event.prompt();
     choice = await event.userChoice;
-  } catch {
+  } catch (error) {
+    // Without user activation the event is not spent: keep it so the next
+    // click can prompt.
+    if (error instanceof DOMException && error.name === "NotAllowedError") {
+      return undefined;
+    }
+
     // The browser refuses a second `prompt()` on the same event. We keep
     // the event after a dismissal (see below), so a caller that re-prompts
     // without waiting for a fresh browser event lands here. Drop the spent
@@ -237,6 +297,22 @@ async function install(): Promise<UserChoice | undefined> {
   }
 
   return choice;
+}
+
+async function install(): Promise<UserChoice | undefined> {
+  // Prefer the Web Install API where the browser has it, and fall back to
+  // the captured beforeinstallprompt everywhere else.
+  const webInstall = getWebInstall();
+
+  if (webInstall && !webInstallUnusable) {
+    const result = await installWithWebInstall(webInstall);
+
+    if (result !== "unavailable") {
+      return result;
+    }
+  }
+
+  return installWithEvent();
 }
 
 export default function usePwa(): PwaData {

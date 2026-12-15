@@ -25,7 +25,19 @@ beforeEach(() => {
   delete (window.navigator as { standalone?: boolean }).standalone;
   setUserAgent(DESKTOP_UA);
   setMaxTouchPoints(0);
+  delete (window.navigator as { install?: unknown }).install;
 });
+
+function setWebInstall(impl: () => Promise<unknown>) {
+  const install = vi.fn(impl);
+
+  Object.defineProperty(window.navigator, "install", {
+    configurable: true,
+    value: install,
+  });
+
+  return install;
+}
 
 const DESKTOP_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -438,5 +450,122 @@ describe("usePwa", () => {
 
     expect(result.current.canInstall).toBe(true);
     expect(result.current.needsManualInstall).toBe(false);
+  });
+  describe("with the Web Install API", () => {
+    it("reports isSupported without BeforeInstallPromptEvent", async () => {
+      setWebInstall(() => Promise.resolve({}));
+
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+
+      expect(result.current.isSupported).toBe(true);
+      // canInstall keeps its meaning: only a captured event turns it on.
+      expect(result.current.canInstall).toBe(false);
+    });
+
+    it("installs through navigator.install() instead of the event", async () => {
+      const webInstall = setWebInstall(() => Promise.resolve({}));
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+      const prompt = vi.fn(() => Promise.resolve());
+
+      act(() => {
+        fireBeforeInstallPrompt({ outcome: "accepted", prompt });
+      });
+
+      const choice = await act(() => result.current.install());
+
+      expect(webInstall).toHaveBeenCalledTimes(1);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(choice).toEqual({ outcome: "accepted", platform: "" });
+      expect(result.current.canInstall).toBe(false);
+    });
+
+    it("works without a captured event", async () => {
+      const webInstall = setWebInstall(() => Promise.resolve({}));
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+
+      const choice = await act(() => result.current.install());
+
+      expect(webInstall).toHaveBeenCalledTimes(1);
+      expect(choice).toEqual({ outcome: "accepted", platform: "" });
+    });
+
+    it("maps AbortError to dismissed and keeps the event", async () => {
+      setWebInstall(() =>
+        Promise.reject(new DOMException("cancelled", "AbortError")),
+      );
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+      const prompt = vi.fn(() => Promise.resolve());
+
+      act(() => {
+        fireBeforeInstallPrompt({ outcome: "accepted", prompt });
+      });
+
+      const choice = await act(() => result.current.install());
+
+      expect(choice).toEqual({ outcome: "dismissed", platform: "" });
+      expect(prompt).not.toHaveBeenCalled();
+      expect(result.current.canInstall).toBe(true);
+    });
+
+    it("falls back to the captured event on any other error", async () => {
+      // A manifest without an explicit `id` makes the no-argument call fail.
+      setWebInstall(() =>
+        Promise.reject(new DOMException("no id", "DataError")),
+      );
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+      const prompt = vi.fn(() => Promise.resolve());
+
+      act(() => {
+        fireBeforeInstallPrompt({ outcome: "accepted", prompt });
+      });
+
+      const choice = await act(() => result.current.install());
+
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(choice).toEqual({ outcome: "accepted", platform: "web" });
+    });
+
+    it("skips navigator.install() after it failed, and keeps an event refused for lack of activation", async () => {
+      const webInstall = setWebInstall(() =>
+        Promise.reject(new DOMException("no id", "DataError")),
+      );
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+      // Chrome 159: the late DataError can outlive the click's activation.
+      const prompt = vi
+        .fn<() => Promise<void>>()
+        .mockRejectedValueOnce(
+          new DOMException("needs a user gesture", "NotAllowedError"),
+        )
+        .mockResolvedValue(undefined);
+
+      act(() => {
+        fireBeforeInstallPrompt({ outcome: "accepted", prompt });
+      });
+
+      expect(await act(() => result.current.install())).toBeUndefined();
+      expect(result.current.canInstall).toBe(true);
+
+      const choice = await act(() => result.current.install());
+
+      expect(webInstall).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      expect(choice).toEqual({ outcome: "accepted", platform: "web" });
+    });
+
+    it("never rejects when both paths fail", async () => {
+      setWebInstall(() => Promise.reject(new TypeError("bad")));
+      const { default: usePwa } = await import("../src/hooks/use-pwa");
+      const { result } = renderHook(() => usePwa());
+
+      await expect(
+        act(() => result.current.install()),
+      ).resolves.toBeUndefined();
+    });
   });
 });

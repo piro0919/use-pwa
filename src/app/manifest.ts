@@ -2,6 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
+    // navigator.install() with no arguments needs an explicit id.
+    id: "/",
     name: "use-pwa Demo",
     short_name: "use-pwa",
     start_url: "/",

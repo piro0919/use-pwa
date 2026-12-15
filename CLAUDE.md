@@ -56,13 +56,13 @@ const { canInstall, install, isInstalled, isSupported, needsManualInstall } =
   usePwa();
 ```
 
-| Property             | Type                                     | Description                                                                                           |
-| -------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `canInstall`         | `boolean`                                | Browser has fired `beforeinstallprompt`; calling `install()` is meaningful.                           |
-| `install`            | `() => Promise<UserChoice \| undefined>` | Triggers the native install prompt. Resolves with the user's choice.                                  |
-| `isInstalled`        | `boolean`                                | The page is currently running as an installed PWA.                                                    |
-| `isSupported`        | `boolean`                                | `BeforeInstallPromptEvent` is available in this browser.                                              |
-| `needsManualInstall` | `boolean`                                | Installing is only possible by hand — iOS/iPadOS. Never true alongside `canInstall` or `isInstalled`. |
+| Property             | Type                                     | Description                                                                                              |
+| -------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `canInstall`         | `boolean`                                | Browser has fired `beforeinstallprompt`; calling `install()` is meaningful.                              |
+| `install`            | `() => Promise<UserChoice \| undefined>` | Triggers the install prompt, via `navigator.install()` where available. Resolves with the user's choice. |
+| `isInstalled`        | `boolean`                                | The page is currently running as an installed PWA.                                                       |
+| `isSupported`        | `boolean`                                | `navigator.install` or `BeforeInstallPromptEvent` is available in this browser.                          |
+| `needsManualInstall` | `boolean`                                | Installing is only possible by hand — iOS/iPadOS. Never true alongside `canInstall` or `isInstalled`.    |
 
 `UserChoice = { outcome: "accepted" \| "dismissed"; platform: string }`.
 
@@ -75,6 +75,15 @@ const { canInstall, install, isInstalled, isSupported, needsManualInstall } =
 - `install()` never rejects. If the browser refuses a second `prompt()` on an already-used event, we drop the event and resolve with `undefined`.
 - After `install()` resolves with `accepted` we clear the captured event. On `dismissed` we keep it so callers can re-prompt; the next genuine `beforeinstallprompt` from the browser replaces it.
 - State lives in one module-level store read through `useSyncExternalStore`, so every component calling `usePwa()` sees the same values; installing from one clears `canInstall` everywhere. The server snapshot (and the first client render during hydration) is all `false`.
+
+### Web Install API (`navigator.install()`, added in 4.1.0)
+
+- `install()` calls `navigator.install()` (no arguments) when it exists, else the captured event's `prompt()`. Success resolves `{ outcome: "accepted", platform: "" }` — the API reports no platform. `AbortError` (user cancelled) resolves `dismissed` and keeps any captured event. Any other error (`DataError` for a manifest without an explicit `id`, `NotAllowedError` without user activation, `InvalidStateError` in an iframe, …) falls back to the event path, so `install()` still never rejects. After such a failure `webInstallUnusable` is set and later calls go straight to the event: in Chrome 159 the `DataError` sometimes arrives after the click's transient activation expired (1 in 3 and 1 in 6 runs in two batches), so the same-click `prompt()` got `NotAllowedError`. `installWithEvent` keeps the event on `NotAllowedError` (it was never shown), so the second click prompts.
+- `isSupported` is `true` when `navigator.install` or `BeforeInstallPromptEvent` exists.
+- `canInstall` deliberately keeps its meaning (only after `beforeinstallprompt`), decided 2026-12-15: the API has no "installable" signal in advance, and Chrome 159 still fires the event, so the button stays honest and this stayed a minor version.
+- The demo manifest (`src/app/manifest.ts`) has `id: "/"`; without it the no-argument call is `DataError`.
+- Checked on 2026-12-15 in headed Chrome 159.0.8154.59 on macOS: `navigator.install` exists, `beforeinstallprompt` still fires, clicking the demo's button opens Chrome's "Install app" dialog through `navigator.install()`, and with the manifest `id` removed the call rejects with `DataError`; the fallback `prompt()` usually opens the dialog in the same click, and when activation had expired the second click opened it. Not checked in a real browser: the `AbortError` path on cancel, Edge, and Android (the Edge blog of 2026-12-10 lists desktop platforms only).
+- Sources: MDN `Navigator.install()`, the WICG draft (wicg.github.io/install-element), the Edge blog of 2026-12-10.
 
 ## Considered and rejected
 

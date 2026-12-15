@@ -31,7 +31,7 @@ export default function Home() {
   const steps: { label: string; note: string; state: StepState }[] = [
     {
       label: "isSupported",
-      note: "The browser fires beforeinstallprompt",
+      note: "The browser has navigator.install() or fires beforeinstallprompt",
       state: isSupported ? "done" : "current",
     },
     {
@@ -52,7 +52,8 @@ export default function Home() {
       <p className="lead">
         React hook for PWA installation detection and handling. It captures{" "}
         <code>beforeinstallprompt</code> at module load, before hydration, so
-        the button below is honest on first paint.
+        the button below is honest on first paint. Where the browser has{" "}
+        <code>navigator.install()</code>, the button uses that instead.
       </p>
 
       <ol className="track">
